@@ -17,7 +17,7 @@ jobs:
 
   build-macos:
     name: Build macOS App
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Run Python test suite on macOS
@@ -27,6 +27,7 @@ jobs:
       - name: Verify built app bundle
         run: |
           test -x "macos/build/USB Utility.app/Contents/MacOS/USBUtility"
+          file "macos/build/USB Utility.app/Contents/MacOS/USBUtility"
           test -f "macos/build/USB Utility.app/Contents/Resources/usb_macos.py"
           python3 "macos/build/USB Utility.app/Contents/Resources/usb_cli.py" list
       - name: Upload macOS app archive
