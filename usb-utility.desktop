@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=USB Utility
+GenericName=ISO Writer and USB Factory Restore
+Comment=Write ISO images to USB drives and restore USB drives to factory settings
+Exec=usb-utility %f
+Icon=drive-removable-media-usb
+Terminal=false
+Categories=System;Utility;GTK;
+MimeType=application/x-cd-image;application/vnd.efi.iso;
+Keywords=usb;iso;flash;bootable;format;restore;factory;
