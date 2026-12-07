@@ -6,6 +6,11 @@ let
     pkgs.dosfstools
     pkgs.exfatprogs
     pkgs.ntfs3g
+    pkgs.hfsprogs
+    pkgs.dmg2img
+    pkgs._7zz
+    pkgs.ms-sys
+    pkgs.wimlib
     pkgs.e2fsprogs
     pkgs.coreutils
     pkgs.systemd
@@ -13,7 +18,7 @@ let
 in
 pkgs.python3Packages.buildPythonApplication {
   pname = "usb-utility";
-  version = "1.0.0";
+  version = "1.1.0";
   format = "other";
   src = pkgs.lib.cleanSource ./.;
   nativeBuildInputs = [ (pkgs.wrapGAppsHook3 or pkgs.wrapGAppsHook) pkgs.gobject-introspection ];
@@ -23,7 +28,7 @@ pkgs.python3Packages.buildPythonApplication {
   doCheck = true;
   checkPhase = "python3 tests/test_usb_core.py";
   installPhase = ''
-    for f in usb_core usb_demo; do
+    for f in usb_core usb_macos usb_demo usb_cli; do
       install -Dm644 $f.py $out/${pkgs.python3.sitePackages}/$f.py
     done
     install -Dm755 usb_utility.py $out/bin/usb-utility
@@ -38,7 +43,7 @@ pkgs.python3Packages.buildPythonApplication {
     )
   '';
   meta = {
-    description = "Accessible graphical utility to write ISO images to USB drives and restore USB drives to factory settings";
+    description = "Accessible graphical utility to write ISO/IMG/DMG images (including Windows NTFS+UEFI) and restore USB drives to factory settings";
     mainProgram = "usb-utility";
   };
 }

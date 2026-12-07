@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""USB Utility: accessible graphical tool to write ISO images to USB drives
-and restore USB drives to factory settings.
+"""USB Utility: accessible graphical tool to write ISO/IMG/DMG images to USB
+drives (including Windows ISOs with NTFS + UEFI boot) and restore USB drives
+to factory settings (FAT32, exFAT, NTFS, Mac OS Extended HFS+, ext4).
 
 Designed for Sona, NixOS, GTK3, and the Orca screen reader.
 """
@@ -29,6 +30,7 @@ from usb_core import (
     list_usb_drives,
     partition_scheme_for_size,
     resolve_filesystem,
+    resolve_write_mode,
     sanitize_label,
     _pretty_fs,
 )
@@ -38,7 +40,7 @@ HELPER = os.environ.get("USB_UTILITY_HELPER", "")
 HELP_CLI = """USB Utility
 
   usb-utility               open the window
-  usb-utility FILE.iso      open the window with an ISO image pre-selected
+  usb-utility FILE.iso      open the window with an ISO, IMG, or DMG image pre-selected
   usb-utility --demo        practice mode with simulated USB drives (touches no real drives)
   usb-utility --list        print connected USB drives and exit
   usb-utility --help        show this help
@@ -46,23 +48,35 @@ HELP_CLI = """USB Utility
 
 HELP_DIALOG = """USB Utility — Keyboard Shortcuts and Guide
 
-Writing an ISO image:
+Writing an ISO, IMG, or Mac DMG image:
   1. Plug in your USB drive. It appears automatically in the USB drives list.
-  2. Choose an ISO or IMG file with Choose ISO image (Alt+I or Ctrl+O).
-  3. Select your USB drive in the list using the Up and Down arrow keys.
-  4. Press Write ISO to USB (Alt+W), confirm the warning, and enter your password.
+  2. Choose an ISO, IMG, or DMG file with Choose disk image (Alt+I or Ctrl+O).
+  3. Select your USB drive with the Up and Down arrow keys.
+  4. Leave Write mode on Automatic:
+       - Linux, Sona, and Mac images are written as raw bootable images (DMG files
+         are converted automatically).
+       - Windows 10/11 ISOs automatically use an NTFS data partition (supporting
+         install.wim files over 4 GB) plus a FAT32 UEFI Secure Boot partition and
+         Legacy BIOS bootcode.
+  5. Press Write image to USB (Alt+W), confirm the warning, and enter your password.
 
 Restoring a USB drive to factory settings:
-  After writing an ISO, a USB drive often shows up with small or strange partitions.
   1. Select the USB drive in the list.
   2. Press Restore USB to factory settings (Alt+R).
-  3. Pick a filesystem (Factory default chooses FAT32 up to 32 GB, or exFAT over 32 GB)
-     and a drive name, then confirm.
+  3. Choose a filesystem:
+       - Factory default: FAT32 up to 32 GB, exFAT over 32 GB
+       - FAT32: works everywhere (files up to 4 GB)
+       - exFAT: works on Windows, Mac, and Linux (files over 4 GB)
+       - NTFS: Windows filesystem (files over 4 GB, properly aligned and verified)
+       - Mac OS Extended (HFS+): native Mac format with GPT partition table
+       - ext4: native Linux format
+  4. Enter a drive name and confirm.
 
 Keyboard shortcuts:
-  Alt+I or Ctrl+O   Choose ISO image
+  Alt+I or Ctrl+O   Choose ISO, IMG, or DMG image
+  Alt+M             Choose Write mode
   Alt+V             Toggle Verify after writing
-  Alt+W             Write ISO to USB
+  Alt+W             Write image to USB
   Alt+R             Restore USB to factory settings
   Alt+E             Safely eject selected USB drive
   Alt+F or F5       Refresh USB drives list
@@ -158,7 +172,7 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
         self.demo = demo_backend
         title = "USB Utility, practice" if self.demo else "USB Utility"
         super().__init__(application=app, title=title)
-        self.set_default_size(760, 540)
+        self.set_default_size(800, 580)
 
         self.busy = False
         self.drives: list[UsbDrive] = []
@@ -201,16 +215,16 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
         sw.add(self.view)
         root.pack_start(sw, True, True, 0)
 
-        # ----- Section 2: ISO Image -----
+        # ----- Section 2: Disk Image (ISO / IMG / DMG) -----
         iso_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.iso_entry = Gtk.Entry(editable=False, can_focus=True)
-        self.iso_entry.set_placeholder_text("No ISO image chosen yet")
-        self.iso_entry.get_accessible().set_name("Selected ISO image")
+        self.iso_entry.set_placeholder_text("No ISO, IMG, or DMG image chosen yet")
+        self.iso_entry.get_accessible().set_name("Selected disk image")
 
-        iso_label = Gtk.Label(label="ISO _file:", use_underline=True, xalign=0)
+        iso_label = Gtk.Label(label="Image _file:", use_underline=True, xalign=0)
         iso_label.set_mnemonic_widget(self.iso_entry)
 
-        self.choose_btn = Gtk.Button(label="Choose _ISO image...", use_underline=True)
+        self.choose_btn = Gtk.Button(label="Choose _ISO / DMG image...", use_underline=True)
         self.choose_btn.connect("clicked", lambda *_: self.choose_iso())
 
         iso_box.pack_start(iso_label, False, False, 0)
@@ -220,6 +234,24 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
 
         self.iso_info_label = Gtk.Label(label="", xalign=0, wrap=True, selectable=True)
         root.pack_start(self.iso_info_label, False, False, 0)
+
+        # Write mode selector + Verify checkbox
+        opts_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.mode_combo = Gtk.ComboBoxText()
+        for key, text in (
+            ("auto", "Automatic (recommended — NTFS+UEFI for Windows, raw for Linux and Mac)"),
+            ("raw", "Raw image write (Linux / Sona / hybrid ISO / Mac DMG)"),
+            ("windows", "Windows bootable USB (NTFS + FAT32 UEFI boot)"),
+        ):
+            self.mode_combo.append(key, text)
+        self.mode_combo.set_active_id("auto")
+        self.mode_combo.get_accessible().set_name("Write mode")
+
+        mode_label = Gtk.Label(label="Write _mode:", use_underline=True, xalign=0)
+        mode_label.set_mnemonic_widget(self.mode_combo)
+        opts_box.pack_start(mode_label, False, False, 0)
+        opts_box.pack_start(self.mode_combo, True, True, 0)
+        root.pack_start(opts_box, False, False, 0)
 
         self.verify_check = Gtk.CheckButton(
             label="_Verify after writing (recommended)", use_underline=True
@@ -236,7 +268,7 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
         )
         self.buttons_box = buttons
 
-        self.write_btn = Gtk.Button(label="_Write ISO to USB", use_underline=True)
+        self.write_btn = Gtk.Button(label="_Write image to USB", use_underline=True)
         self.write_btn.connect("clicked", lambda *_: self.on_write_clicked())
 
         self.restore_btn = Gtk.Button(label="_Restore USB to factory settings", use_underline=True)
@@ -428,7 +460,6 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
             added = [new_map[p] for p in new_map if p not in prev_map]
             removed = [prev_map[p] for p in prev_map if p not in new_map]
             if added:
-                # Select the newly plugged-in drive if only one was added and nothing was picked
                 if len(added) == 1 and prev_path is None:
                     for idx, d in enumerate(new_drives):
                         if d.path == added[0].path:
@@ -461,6 +492,7 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
 
         self.view.set_sensitive(not self.busy)
         self.choose_btn.set_sensitive(not self.busy)
+        self.mode_combo.set_sensitive(not self.busy)
         self.verify_check.set_sensitive(not self.busy)
         self.refresh_btn.set_sensitive(not self.busy)
         self.help_btn.set_sensitive(not self.busy)
@@ -469,11 +501,11 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
         self.eject_btn.set_sensitive(not self.busy and has_drive)
         self.cancel_btn.set_sensitive(self.busy)
 
-    # ----- ISO chooser -----
+    # ----- ISO / IMG / DMG chooser -----
 
     def choose_iso(self) -> None:
         d = Gtk.FileChooserDialog(
-            title="Choose ISO image",
+            title="Choose disk image (ISO, IMG, or Mac DMG)",
             transient_for=self,
             action=Gtk.FileChooserAction.OPEN,
         )
@@ -485,11 +517,9 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
             d.set_current_folder(downloads)
 
         iso_filter = Gtk.FileFilter()
-        iso_filter.set_name("ISO and disk images (*.iso, *.img)")
-        iso_filter.add_pattern("*.iso")
-        iso_filter.add_pattern("*.ISO")
-        iso_filter.add_pattern("*.img")
-        iso_filter.add_pattern("*.IMG")
+        iso_filter.set_name("Disk images (*.iso, *.img, *.dmg)")
+        for pat in ("*.iso", "*.ISO", "*.img", "*.IMG", "*.dmg", "*.DMG"):
+            iso_filter.add_pattern(pat)
         d.add_filter(iso_filter)
 
         all_filter = Gtk.FileFilter()
@@ -504,9 +534,9 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
 
     def load_iso(self, path: str, announce: bool = True) -> None:
         try:
-            info = inspect_image(path)
+            info = inspect_image(path, probe_contents=True)
         except UsbError as e:
-            self.message(str(e), Gtk.MessageType.ERROR, title="Invalid ISO image")
+            self.message(str(e), Gtk.MessageType.ERROR, title="Invalid disk image")
             return
         self.image = info
         self.iso_entry.set_text(info.path)
@@ -525,7 +555,7 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
             self.message("Select a USB drive first.", Gtk.MessageType.INFO)
             return
         if self.image is None:
-            self.message("Choose an ISO image first.", Gtk.MessageType.INFO)
+            self.message("Choose an ISO, IMG, or DMG image first.", Gtk.MessageType.INFO)
             return
         if drive.read_only:
             self.message(
@@ -534,19 +564,32 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
                 Gtk.MessageType.ERROR,
             )
             return
+
+        mode_choice = self.mode_combo.get_active_id() or "auto"
+        effective_mode = resolve_write_mode(mode_choice, self.image)
         try:
-            check_image_fits(self.image, drive)
+            check_image_fits(self.image, drive, write_mode=effective_mode)
         except UsbError as e:
             self.message(str(e), Gtk.MessageType.ERROR, title="Image too large")
             return
 
         verify = self.verify_check.get_active()
         verify_line = "After writing, the drive will be verified." if verify else "Verification is turned off."
-        non_hybrid = ""
-        if self.image.is_iso9660 and not self.image.is_hybrid_bootable:
-            non_hybrid = (
+        if effective_mode == "windows":
+            mode_line = (
+                "Write mode: Windows bootable USB (NTFS data partition + FAT32 UEFI boot partition, "
+                "supports install.wim over 4 GB and UEFI/BIOS boot)."
+            )
+        elif self.image.is_udif_dmg:
+            mode_line = "Write mode: Convert Apple DMG image and write raw to USB."
+        else:
+            mode_line = "Write mode: Raw image write."
+
+        extra_note = ""
+        if effective_mode == "raw" and self.image.is_iso9660 and not self.image.is_hybrid_bootable:
+            extra_note = (
                 "\n\nNote: This ISO does not have a hybrid USB boot header. "
-                "Some computers may not boot from it."
+                "If it is a Windows installer ISO, choose Windows bootable USB mode."
             )
 
         prompt = (
@@ -555,20 +598,21 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
             f"  Size: {drive.size_text}\n"
             f"  Device: {drive.path}\n"
             f"  Current contents: {drive.contents}\n\n"
+            f"{mode_line}\n"
             f"WARNING: Everything currently on this USB drive will be permanently erased. "
-            f"{verify_line}{non_hybrid}\n\n"
+            f"{verify_line}{extra_note}\n\n"
             "Do you want to continue?"
         )
-        if not self.message(prompt, Gtk.MessageType.WARNING, ask=True, title="Confirm Write ISO"):
+        if not self.message(prompt, Gtk.MessageType.WARNING, ask=True, title="Confirm Write Image"):
             self.say("Write cancelled. Nothing changed.")
             return
 
         self._start_privileged_job(
-            job=["write", drive.path, self.image.path, "1" if verify else "0"],
+            job=["write", drive.path, self.image.path, "1" if verify else "0", effective_mode],
             demo_fn=lambda emit, cancel: self.demo.write_iso(
-                drive.path, self.image.path, verify, emit, cancel
+                drive.path, self.image.path, verify, emit, cancel, write_mode=effective_mode
             ),
-            action_label="Writing ISO image",
+            action_label="Writing Windows bootable USB" if effective_mode == "windows" else "Writing disk image",
         )
 
     def _ask_restore_options(self, drive: UsbDrive) -> Optional[tuple[str, str, bool]]:
@@ -581,12 +625,12 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
         area.set_border_width(12)
 
         auto_fs = _pretty_fs(resolve_filesystem("auto", drive.size))
-        scheme = "GPT" if partition_scheme_for_size(drive.size) == "gpt" else "MBR"
         intro = Gtk.Label(
             label=(
                 f"Restore {drive.display_name} ({drive.size_text}, {drive.path}) "
-                f"to a single clean {scheme} partition.\n"
-                f"For this drive size, Factory default uses {auto_fs}."
+                f"to a single clean partition.\n"
+                f"For this drive size, Factory default uses {auto_fs}. "
+                "Mac OS Extended (HFS+) uses GPT for full Mac compatibility."
             ),
             xalign=0,
             wrap=True,
@@ -600,10 +644,13 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
         fs_options = [
             ("auto", f"Factory default ({auto_fs} for this drive)"),
             ("fat32", "FAT32 (works everywhere, files up to 4 GB)"),
-            ("exfat", "exFAT (best for drives over 32 GB and large files)"),
-            ("ntfs", "NTFS (Windows)"),
-            ("ext4", "ext4 (Linux)"),
+            ("exfat", "exFAT (Windows, Mac, and Linux — files over 4 GB)"),
+            ("ntfs", "NTFS (Windows — files over 4 GB, properly aligned & verified)"),
+            ("hfsplus", "Mac OS Extended (HFS+, GPT — native Mac format)"),
         ]
+        if sys.platform == "darwin":
+            fs_options.append(("apfs", "APFS (GPT — modern macOS format)"))
+        fs_options.append(("ext4", "ext4 (Linux)"))
         for key, label_text in fs_options:
             fs_combo.append(key, label_text)
         fs_combo.set_active_id("auto")
@@ -658,7 +705,7 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
         fs_choice, raw_label, full_erase = opts
         resolved_fs = resolve_filesystem(fs_choice, drive.size)
         clean_label = sanitize_label(raw_label, resolved_fs)
-        scheme = "GPT" if partition_scheme_for_size(drive.size) == "gpt" else "MBR"
+        scheme = "GPT" if partition_scheme_for_size(drive.size, resolved_fs) == "gpt" else "MBR"
         erase_note = (
             "Full zero-fill erase is enabled (this overwrites the whole drive and takes longer)."
             if full_erase
@@ -789,15 +836,16 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
 
         def work() -> None:
             final_msg = ""
-            final_kind = "done"  # done | cancelled | error
+            final_kind = "done"
             try:
                 if self.demo:
                     res = demo_fn(handle_event, cancel_event)
                     if job[0] == "write":
                         vt = " and verified" if res.get("verified") else ""
+                        mn = " (NTFS + UEFI FAT32 bootable layout)" if res.get("mode") == "windows" else ""
                         final_msg = (
                             f"Practice finished! {res['image_name']} was written{vt} to "
-                            f"{res['drive_name']} ({res['device']})."
+                            f"{res['drive_name']} ({res['device']}){mn}."
                         )
                     else:
                         final_msg = (
@@ -925,7 +973,6 @@ class UsbUtilityWindow(Gtk.ApplicationWindow):
             self.progress.set_text(msg)
             self.status.set_text(msg)
 
-        # Smart screen-reader announcements: every phase transition + every 10% milestone
         if phase != self.last_announced_phase:
             self.last_announced_phase = phase
             self.last_announced_bucket = 0

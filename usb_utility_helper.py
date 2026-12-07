@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Privileged helper for USB Utility. The only part that runs as administrator.
 Performs one USB write or factory restore job, streams JSON progress lines,
-and exits. Listens on stdin for 'cancel' (or EOF) to stop cleanly."""
+and exits. Supports cancellation via stdin ('cancel' or EOF) or a cancel file."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 from usb_core import (
     CancelledError,
@@ -18,32 +19,50 @@ from usb_core import (
     write_iso_to_usb,
 )
 
+PROGRESS_FILE = os.environ.get("USB_UTILITY_PROGRESS_FILE", "")
+CANCEL_FILE = os.environ.get("USB_UTILITY_CANCEL_FILE", "")
+
 
 def emit_json(payload: dict) -> None:
+    line = json.dumps(payload) + "\n"
     try:
-        sys.stdout.write(json.dumps(payload) + "\n")
+        sys.stdout.write(line)
         sys.stdout.flush()
     except BrokenPipeError:
         pass
+    if PROGRESS_FILE:
+        try:
+            with open(PROGRESS_FILE, "a", encoding="utf-8") as pf:
+                pf.write(line)
+                pf.flush()
+        except OSError:
+            pass
 
 
 def start_cancel_watcher(cancel_event: threading.Event) -> None:
-    """Set cancel_event if parent sends 'cancel' or closes stdin."""
-    if sys.stdin.isatty():
-        return
+    """Set cancel_event if parent sends 'cancel', closes stdin, or creates CANCEL_FILE."""
+    if not sys.stdin.isatty() and not CANCEL_FILE:
+        def watch_stdin() -> None:
+            try:
+                for line in sys.stdin:
+                    if line.strip().lower() == "cancel":
+                        cancel_event.set()
+                        return
+                cancel_event.set()
+            except OSError:
+                cancel_event.set()
 
-    def watch() -> None:
-        try:
-            for line in sys.stdin:
-                if line.strip().lower() == "cancel":
+        threading.Thread(target=watch_stdin, daemon=True).start()
+
+    if CANCEL_FILE:
+        def watch_file() -> None:
+            while not cancel_event.is_set():
+                if os.path.exists(CANCEL_FILE):
                     cancel_event.set()
                     return
-            # EOF means parent closed stdin or exited
-            cancel_event.set()
-        except OSError:
-            cancel_event.set()
+                time.sleep(0.15)
 
-    threading.Thread(target=watch, daemon=True).start()
+        threading.Thread(target=watch_file, daemon=True).start()
 
 
 def main() -> int:
@@ -55,7 +74,10 @@ def main() -> int:
     if not args:
         emit_json({
             "phase": "error",
-            "message": "Usage: usb-utility-helper write DEVICE IMAGE VERIFY | restore DEVICE FS LABEL FULL_ERASE",
+            "message": (
+                "Usage: usb-utility-helper write DEVICE IMAGE VERIFY [MODE] | "
+                "restore DEVICE FS LABEL FULL_ERASE"
+            ),
         })
         return 1
 
@@ -71,25 +93,32 @@ def main() -> int:
     action = args[0]
     try:
         if action == "write":
-            if len(args) != 4:
+            if len(args) not in (4, 5):
                 raise UsbError("Invalid arguments for write.")
             device_path, image_path, verify_arg = args[1], args[2], args[3]
+            write_mode = args[4] if len(args) == 5 else "auto"
             verify = verify_arg == "1"
             result = write_iso_to_usb(
                 device_path,
                 image_path,
                 verify=verify,
+                write_mode=write_mode,
                 emit=emit_json,
                 cancel_event=cancel_event,
             )
             verified_text = " and verified" if result["verified"] else ""
+            mode_note = (
+                " (NTFS + UEFI FAT32 bootable layout)"
+                if result.get("mode") == "windows"
+                else ""
+            )
             emit_json({
                 "phase": "done",
                 "percent": 100,
                 "result": result,
                 "message": (
                     f"Finished! {result['image_name']} was written{verified_text} to "
-                    f"{result['drive_name']} ({result['device']}). "
+                    f"{result['drive_name']} ({result['device']}){mode_note}. "
                     "You can safely eject or unplug the USB drive."
                 ),
             })

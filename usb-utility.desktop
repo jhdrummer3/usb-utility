@@ -2,10 +2,10 @@
 Type=Application
 Name=USB Utility
 GenericName=ISO Writer and USB Factory Restore
-Comment=Write ISO images to USB drives and restore USB drives to factory settings
+Comment=Write ISO, IMG, and Mac DMG images (including Windows NTFS+UEFI) and restore USB drives to factory settings
 Exec=usb-utility %f
 Icon=drive-removable-media-usb
 Terminal=false
 Categories=System;Utility;GTK;
-MimeType=application/x-cd-image;application/vnd.efi.iso;
-Keywords=usb;iso;flash;bootable;format;restore;factory;
+MimeType=application/x-cd-image;application/vnd.efi.iso;application/x-apple-diskimage;
+Keywords=usb;iso;dmg;ntfs;windows;mac;flash;bootable;format;restore;factory;

@@ -4,7 +4,6 @@ Touches no real disks."""
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from typing import Callable, Optional
@@ -18,6 +17,7 @@ from usb_core import (
     inspect_image,
     partition_scheme_for_size,
     resolve_filesystem,
+    resolve_write_mode,
     sanitize_label,
 )
 
@@ -74,24 +74,32 @@ class DemoBackend:
         verify: bool,
         emit: Callable[[dict], None],
         cancel_event: Optional[threading.Event] = None,
+        write_mode: str = "auto",
     ) -> dict:
         drive = self._find(device_path)
         image = inspect_image(image_path)
-        check_image_fits(image, drive)
+        effective = resolve_write_mode(write_mode, image)
+        check_image_fits(image, drive, write_mode=effective)
 
         emit({"phase": "unmount", "percent": 0, "message": f"Unmounting {drive.display_name}..."})
-        self._sleep_cancel(0.3, cancel_event)
+        self._sleep_cancel(0.25, cancel_event)
+
+        if effective == "windows":
+            emit({"phase": "format", "percent": 15,
+                  "message": "Practice: Formatting NTFS partition and FAT32 UEFI boot partition..."})
+            self._sleep_cancel(0.3, cancel_event)
 
         for pct in range(0, 101, 10):
+            label = "Practice writing Windows files (NTFS)" if effective == "windows" else "Practice writing"
             emit({
                 "phase": "write",
                 "percent": pct,
-                "message": f"Practice writing: {pct}% (45.0 MB/s)",
+                "message": f"{label}: {pct}% (45.0 MB/s)",
             })
-            self._sleep_cancel(0.18, cancel_event)
+            self._sleep_cancel(0.16, cancel_event)
 
         emit({"phase": "sync", "percent": 100, "message": "Finishing write and syncing data..."})
-        self._sleep_cancel(0.3, cancel_event)
+        self._sleep_cancel(0.25, cancel_event)
 
         if verify:
             for pct in range(0, 101, 20):
@@ -100,15 +108,19 @@ class DemoBackend:
                     "percent": pct,
                     "message": f"Practice verifying: {pct}% (80.0 MB/s)",
                 })
-                self._sleep_cancel(0.15, cancel_event)
+                self._sleep_cancel(0.14, cancel_event)
 
-        drive.contents = f"{image.volume_id or image.name} (ISO image)"
+        if effective == "windows":
+            drive.contents = f"{image.volume_id or 'WIN_INSTALL'} (NTFS), UEFI_BOOT (FAT32)"
+        else:
+            drive.contents = f"{image.volume_id or image.name} (ISO image)"
         return {
             "device": drive.path,
             "drive_name": drive.display_name,
             "image_name": image.name,
             "bytes_written": image.size,
             "verified": verify,
+            "mode": effective,
         }
 
     def restore_factory(
@@ -123,19 +135,19 @@ class DemoBackend:
         drive = self._find(device_path)
         fs = resolve_filesystem(fs_choice, drive.size)
         clean_label = sanitize_label(label, fs)
-        scheme = "GPT" if partition_scheme_for_size(drive.size) == "gpt" else "MBR"
+        scheme = "GPT" if partition_scheme_for_size(drive.size, fs) == "gpt" else "MBR"
 
         steps = [
             ("unmount", 10, f"Unmounting {drive.display_name}..."),
             ("wipe", 25, "Clearing old partition tables and ISO signatures..."),
             ("erase", 45, "Erasing drive..." if full_erase else "Wiping boot sectors and backup headers..."),
-            ("partition", 65, "Creating a fresh factory partition table..."),
+            ("partition", 65, f"Creating a fresh {scheme} partition table..."),
             ("format", 85, f"Formatting as {_pretty_fs(fs)} named {clean_label}..."),
             ("sync", 98, "Syncing data to USB drive..."),
         ]
         for phase, pct, msg in steps:
             emit({"phase": phase, "percent": pct, "message": f"Practice: {msg}"})
-            self._sleep_cancel(0.25, cancel_event)
+            self._sleep_cancel(0.22, cancel_event)
 
         drive.contents = f"{clean_label} ({_pretty_fs(fs)})"
         return {

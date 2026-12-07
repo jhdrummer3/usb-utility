@@ -1,0 +1,36 @@
+name: Build and Test
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-linux:
+    name: Linux Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Python test suite
+        run: python3 tests/test_usb_core.py
+
+  build-macos:
+    name: Build macOS App
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Python test suite on macOS
+        run: python3 tests/test_usb_core.py
+      - name: Build USB Utility.app
+        run: ./macos/build-macos.sh
+      - name: Verify built app bundle
+        run: |
+          test -x "macos/build/USB Utility.app/Contents/MacOS/USBUtility"
+          test -f "macos/build/USB Utility.app/Contents/Resources/usb_macos.py"
+          python3 "macos/build/USB Utility.app/Contents/Resources/usb_cli.py" list
+      - name: Upload macOS app archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: USB-Utility-macOS
+          path: macos/build/USB-Utility-macOS.zip
